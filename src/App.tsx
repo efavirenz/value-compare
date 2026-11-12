@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import Menu from './Menu';
-import { strings, type Lang } from './i18n';
+import { strings, type Lang, type Strings } from './i18n';
 import {
+  MAX_INPUT_LENGTH,
   MAX_ITEMS,
   MIN_ITEMS,
   chooseDecimals,
@@ -22,15 +23,53 @@ interface Row extends RowData {
 }
 type Field = 'price' | 'qty';
 
+type ToastMsg =
+  | { kind: 'offlineReady' }
+  | { kind: 'cleared' }
+  | { kind: 'itemDeleted'; label: string }
+  | { kind: 'storageFailed' }
+  | { kind: 'updateAvailable' }
+  | { kind: 'updating' }
+  | { kind: 'latest' }
+  | { kind: 'checkFailed' }
+  | { kind: 'maxItems' };
+
 interface ToastState {
   seq: number;
-  text: string;
+  msg: ToastMsg;
   duration: number;
   /** Rows to restore when the user taps Undo. */
   undoRows?: Row[];
+  /** Row whose price field receives focus after a successful Undo. */
+  undoFocusId?: number;
 }
 
-const UNDO_MS = 5000;
+/** Resolve a toast descriptor against the language that is current *now* (N-002). */
+function toastText(msg: ToastMsg, t: Strings): string {
+  switch (msg.kind) {
+    case 'offlineReady':
+      return t.offlineReady;
+    case 'cleared':
+      return t.cleared;
+    case 'itemDeleted':
+      return t.itemDeleted(msg.label);
+    case 'storageFailed':
+      return t.storageFailed;
+    case 'updateAvailable':
+      return t.updateAvailable;
+    case 'updating':
+      return t.updating;
+    case 'latest':
+      return t.latest;
+    case 'checkFailed':
+      return t.checkFailed;
+    case 'maxItems':
+      return t.maxItems;
+  }
+}
+
+// Owner decision (F-008): a 10 s Undo window instead of a persistent toast.
+const UNDO_MS = 10000;
 const INFO_MS = 3000;
 
 let nextRowId = 1;
@@ -83,11 +122,15 @@ export default function App({ initial }: { initial: PersistedState }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [checking, setChecking] = useState(false);
   const [focusReq, setFocusReq] = useState<{ id: number; field: Field } | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
 
   const t = strings[lang];
   const inputRefs = useRef(new Map<string, HTMLInputElement>());
+  const unitRefs = useRef(new Map<Unit, HTMLButtonElement>());
   const pageRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const addBtnRef = useRef<HTMLButtonElement>(null);
+  const toastRef = useRef<HTMLDivElement>(null);
   const toastSeq = useRef(0);
   const registration = useRef<ServiceWorkerRegistration | undefined>(undefined);
   const storageWarned = useRef(false);
@@ -107,9 +150,9 @@ export default function App({ initial }: { initial: PersistedState }) {
     const success = saveState({ rows: rows.map(({ price, qty }) => ({ price, qty })), unit, lang, theme });
     if (!success && !storageWarned.current) {
       storageWarned.current = true;
-      showToast(t.storageFailed, 5000);
+      showToast({ kind: 'storageFailed' }, 5000);
     }
-  }, [rows, unit, lang, theme, t.storageFailed]);
+  }, [rows, unit, lang, theme]);
 
   // Synchronize state across multiple browser tabs (F-013)
   useEffect(() => {
@@ -120,6 +163,7 @@ export default function App({ initial }: { initial: PersistedState }) {
         setUnit(latest.unit);
         setLang(latest.lang);
         setTheme(latest.theme);
+        setDraft({});
       }
     };
     window.addEventListener('storage', onStorage);
@@ -139,9 +183,9 @@ export default function App({ initial }: { initial: PersistedState }) {
   }, [menuOpen]);
 
   // ---- toast ----------------------------------------------------------------------------------
-  const showToast = (text: string, duration: number, undoRows?: Row[]) => {
+  const showToast = (msg: ToastMsg, duration: number, undoRows?: Row[], undoFocusId?: number) => {
     toastSeq.current += 1;
-    setToast({ seq: toastSeq.current, text, duration, undoRows });
+    setToast({ seq: toastSeq.current, msg, duration, undoRows, undoFocusId });
   };
   const dismissUndo = () => setToast((cur) => (cur?.undoRows ? null : cur));
 
@@ -155,22 +199,34 @@ export default function App({ initial }: { initial: PersistedState }) {
     return () => window.clearTimeout(timer);
   }, [toastSeqValue, toastDuration]);
 
+  // Restore focus to the Add button when a toast (and its Undo action) disappears (N-003).
+  // Only act when focus was actually lost (body) or was inside the toast.
+  useEffect(() => {
+    if (toastSeqValue === undefined) return;
+    return () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || toastRef.current?.contains(active)) {
+        addBtnRef.current?.focus();
+      }
+    };
+  }, [toastSeqValue]);
+
   // ---- service worker messages ----------------------------------------------------------------
   useEffect(() => {
     if (offlineReady) {
-      showToast(t.offlineReady, INFO_MS);
+      showToast({ kind: 'offlineReady' }, INFO_MS);
       setOfflineReady(false);
     }
-  }, [offlineReady, t.offlineReady]);
+  }, [offlineReady, setOfflineReady]);
 
   useEffect(() => {
-    if (needRefresh) showToast(t.updateAvailable, 5000);
-  }, [needRefresh, t.updateAvailable]);
+    if (needRefresh) showToast({ kind: 'updateAvailable' }, 5000);
+  }, [needRefresh]);
 
   const onVersionTap = async () => {
     if (checking) return;
     if (needRefresh) {
-      showToast(t.updating, INFO_MS);
+      showToast({ kind: 'updating' }, INFO_MS);
       await updateServiceWorker(true);
       return;
     }
@@ -184,7 +240,7 @@ export default function App({ initial }: { initial: PersistedState }) {
       }
     }
     if (!reg) {
-      showToast(t.checkFailed, INFO_MS);
+      showToast({ kind: 'checkFailed' }, INFO_MS);
       return;
     }
     setChecking(true);
@@ -192,13 +248,13 @@ export default function App({ initial }: { initial: PersistedState }) {
       await reg.update();
       if (reg.installing) await waitForInstalled(reg.installing);
       if (reg.waiting) {
-        showToast(t.updating, INFO_MS);
+        showToast({ kind: 'updating' }, INFO_MS);
         await updateServiceWorker(true);
       } else {
-        showToast(t.latest, INFO_MS);
+        showToast({ kind: 'latest' }, INFO_MS);
       }
     } catch {
-      showToast(t.checkFailed, 4000);
+      showToast({ kind: 'checkFailed' }, 4000);
     } finally {
       setChecking(false);
     }
@@ -212,15 +268,46 @@ export default function App({ initial }: { initial: PersistedState }) {
   }, [focusReq]);
 
   // ---- row actions ----------------------------------------------------------------------------
+  const removeDraftsForRow = (id: number) => {
+    setDraft((d) => {
+      const prefix = `${id}:`;
+      const keys = Object.keys(d).filter((key) => key.startsWith(prefix));
+      if (keys.length === 0) return d;
+      const next = { ...d };
+      keys.forEach((key) => delete next[key]);
+      return next;
+    });
+  };
+
+  const clearDraft = (id: number, field: Field) => {
+    const key = `${id}:${field}`;
+    setDraft((d) => {
+      if (!(key in d)) return d;
+      const next = { ...d };
+      delete next[key];
+      return next;
+    });
+  };
+
   const onChange = (id: number, field: Field, raw: string) => {
+    const key = `${id}:${field}`;
     const value = sanitizeNumber(raw);
     setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
+    // Keep the raw text visible while it contains a separator (N-001); the committed value
+    // above is already sanitized, so ranking stays live.
+    setDraft((d) => {
+      const next = { ...d };
+      if (raw.includes(',')) next[key] = raw.slice(0, MAX_INPUT_LENGTH + 2);
+      else delete next[key];
+      return next;
+    });
     dismissUndo(); // Undo would overwrite what the user is typing now
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>, index: number, field: Field) => {
     if (e.key !== 'Enter') return;
     e.preventDefault();
+    clearDraft(rows[index].id, field);
     if (field === 'price') {
       setFocusReq({ id: rows[index].id, field: 'qty' });
     } else if (rows[index + 1]) {
@@ -231,7 +318,10 @@ export default function App({ initial }: { initial: PersistedState }) {
   };
 
   const addRow = () => {
-    if (rows.length >= MAX_ITEMS) return;
+    if (rows.length >= MAX_ITEMS) {
+      showToast({ kind: 'maxItems' }, INFO_MS);
+      return;
+    }
     const row = makeRow();
     setRows([...rows, row]);
     setFocusReq({ id: row.id, field: 'price' });
@@ -240,8 +330,9 @@ export default function App({ initial }: { initial: PersistedState }) {
 
   const clearAll = () => {
     if (rows.length === MIN_ITEMS && rows.every(isEmptyRow)) return;
-    showToast(t.cleared, UNDO_MS, rows);
+    showToast({ kind: 'cleared' }, UNDO_MS, rows, rows[0]?.id);
     setRows(Array.from({ length: MIN_ITEMS }, () => makeRow()));
+    setDraft({});
   };
 
   const deleteRow = (index: number) => {
@@ -253,21 +344,28 @@ export default function App({ initial }: { initial: PersistedState }) {
       // Minimum rows and last item: clear in place and wait at its price box.
       setFocusReq({ id: target.id, field: 'price' });
       if (isEmptyRow(target)) return;
-      showToast(t.itemDeleted(itemLabel(index)), UNDO_MS, rows);
+      showToast({ kind: 'itemDeleted', label: itemLabel(index) }, UNDO_MS, rows, target.id);
       setRows(rows.map((r, i) => (i === index ? { ...r, price: '', qty: '' } : r)));
+      removeDraftsForRow(target.id);
       return;
     }
 
     // Remove the row; later items move up and are relabelled by position.
     let next = rows.filter((_, i) => i !== index);
     while (next.length < MIN_ITEMS) next = [...next, makeRow()];
-    showToast(t.itemDeleted(itemLabel(index)), UNDO_MS, rows);
+    const focusTarget = next[index] ?? next[next.length - 1];
+    showToast({ kind: 'itemDeleted', label: itemLabel(index) }, UNDO_MS, rows, target.id);
     setRows(next);
+    removeDraftsForRow(target.id);
+    if (focusTarget) setFocusReq({ id: focusTarget.id, field: 'price' });
   };
 
   const undo = () => {
-    if (!toast?.undoRows) return;
-    setRows(toast.undoRows);
+    const current = toast;
+    if (!current?.undoRows) return;
+    setRows(current.undoRows);
+    setDraft({});
+    if (current.undoFocusId !== undefined) setFocusReq({ id: current.undoFocusId, field: 'price' });
     setToast(null);
   };
 
@@ -320,6 +418,10 @@ export default function App({ initial }: { initial: PersistedState }) {
               {(['g', 'ml'] as Unit[]).map((u) => (
                 <button
                   key={u}
+                  ref={(el) => {
+                    if (el) unitRefs.current.set(u, el);
+                    else unitRefs.current.delete(u);
+                  }}
                   type="button"
                   role="radio"
                   aria-checked={unit === u}
@@ -328,7 +430,9 @@ export default function App({ initial }: { initial: PersistedState }) {
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
                       e.preventDefault();
-                      setUnit(unit === 'g' ? 'ml' : 'g');
+                      const next = unit === 'g' ? 'ml' : 'g';
+                      unitRefs.current.get(next)?.focus();
+                      setUnit(next);
                     }
                   }}
                 >
@@ -343,6 +447,8 @@ export default function App({ initial }: { initial: PersistedState }) {
             {rows.map((row, index) => {
               const label = itemLabel(index);
               const isBest = bestIndexes.has(index);
+              const priceKey = `${row.id}:price`;
+              const qtyKey = `${row.id}:qty`;
               const setRef = (field: Field) => (el: HTMLInputElement | null) => {
                 const key = `${row.id}:${field}`;
                 if (el) inputRefs.current.set(key, el);
@@ -361,8 +467,9 @@ export default function App({ initial }: { initial: PersistedState }) {
                     autoCorrect="off"
                     spellCheck={false}
                     aria-label={t.priceOf(label)}
-                    value={row.price}
+                    value={draft[priceKey] ?? row.price}
                     onChange={(e) => onChange(row.id, 'price', e.target.value)}
+                    onBlur={() => clearDraft(row.id, 'price')}
                     onKeyDown={(e) => onKeyDown(e, index, 'price')}
                   />
                   <input
@@ -375,8 +482,9 @@ export default function App({ initial }: { initial: PersistedState }) {
                     autoCorrect="off"
                     spellCheck={false}
                     aria-label={t.qtyOf(label, unit)}
-                    value={row.qty}
+                    value={draft[qtyKey] ?? row.qty}
                     onChange={(e) => onChange(row.id, 'qty', e.target.value)}
+                    onBlur={() => clearDraft(row.id, 'qty')}
                     onKeyDown={(e) => onKeyDown(e, index, 'qty')}
                   />
                   <button
@@ -394,11 +502,11 @@ export default function App({ initial }: { initial: PersistedState }) {
 
           <div className="actions">
             <button
+              ref={addBtnRef}
               type="button"
               className="pill"
               onClick={addRow}
-              disabled={rows.length >= MAX_ITEMS}
-              title={rows.length >= MAX_ITEMS ? t.maxItems : undefined}
+              aria-disabled={rows.length >= MAX_ITEMS}
             >
               {t.add}
             </button>
@@ -409,19 +517,19 @@ export default function App({ initial }: { initial: PersistedState }) {
 
           {ranked.length >= 2 && (
             <fieldset className="result">
-              <legend>{t.result}</legend>
+              <legend id="result-legend">{t.result}</legend>
               <div className="table-wrap">
-                <table>
+                <table aria-labelledby="result-legend">
                   <thead>
                     <tr>
-                      <th>{t.rank}</th>
-                      <th>{t.item}</th>
-                      <th>{t.price}</th>
-                      <th>
+                      <th scope="col">{t.rank}</th>
+                      <th scope="col">{t.item}</th>
+                      <th scope="col">{t.price}</th>
+                      <th scope="col">
                         {t.unitPrice}
                         <small>{t.perUnit(unit)}</small>
                       </th>
-                      <th>{t.vsBest}</th>
+                      <th scope="col">{t.vsBest}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -448,6 +556,7 @@ export default function App({ initial }: { initial: PersistedState }) {
 
       {/* Persistent live region container for screen reader announcements (F-006) */}
       <div
+        ref={toastRef}
         className={`toast${toast ? '' : ' is-hidden'}`}
         role="status"
         aria-live="polite"
@@ -455,7 +564,7 @@ export default function App({ initial }: { initial: PersistedState }) {
       >
         {toast && (
           <>
-            <span>{toast.text}</span>
+            <span>{toastText(toast.msg, t)}</span>
             {toast.undoRows && (
               <button type="button" onClick={undo}>
                 {t.undo}

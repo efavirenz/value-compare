@@ -23,27 +23,45 @@ export interface RankedItem {
   pct: number;
 }
 
-/** Keep only digits 0-9 and a single decimal point, converting Thai numerals and smart-normalizing decimal commas. */
-export function sanitizeNumber(raw: string): string {
-  // Convert Thai digits (๐-๙) to ASCII (0-9)
-  let normalized = '';
-  for (const ch of raw) {
-    if (ch >= '\u0E50' && ch <= '\u0E59') {
-      normalized += String.fromCharCode(ch.charCodeAt(0) - 0x0E50 + 48);
+/** Convert Thai, Arabic-Indic and Eastern Arabic-Indic digits to ASCII digits. */
+function toAsciiDigits(input: string): string {
+  let out = '';
+  for (const ch of input) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x0e50 && code <= 0x0e59) {
+      out += String.fromCharCode(code - 0x0e50 + 48);
+    } else if (code >= 0x0660 && code <= 0x0669) {
+      out += String.fromCharCode(code - 0x0660 + 48);
+    } else if (code >= 0x06f0 && code <= 0x06f9) {
+      out += String.fromCharCode(code - 0x06f0 + 48);
     } else {
-      normalized += ch;
+      out += ch;
     }
   }
+  return out;
+}
 
-  // Handle commas: preserve standard thousands separators; normalize lone decimal commas
+/**
+ * Keep only digits 0-9 and a single decimal point.
+ * NFKC and the digit maps normalise full-width and non-ASCII digits before anything is dropped,
+ * so an unmappable character can never silently change the magnitude of a value.
+ */
+export function sanitizeNumber(raw: string): string {
+  // Normalise full-width digits/separators and map ideographic/Arabic decimal marks to ".".
+  let normalized = toAsciiDigits(raw.normalize('NFKC').replace(/[。٫]/g, '.'));
+
+  // Comma policy: a comma followed by exactly three digits is grouping; a comma followed by
+  // one or two digits, or at the end of the string, is a decimal comma.
   if (normalized.includes('.')) {
     normalized = normalized.replace(/,/g, '');
   } else if (/^\d{1,3}(,\d{3})+$/.test(normalized.trim())) {
     normalized = normalized.replace(/,/g, '');
   } else {
-    const commaCount = (normalized.match(/,/g) || []).length;
-    if (commaCount === 1) {
-      normalized = normalized.replace(',', '.');
+    const parts = normalized.split(',');
+    if (parts.length === 2) {
+      normalized = /^\d{3}$/.test(parts[1]) ? parts.join('') : parts.join('.');
+    } else if (parts.length > 2) {
+      normalized = normalized.replace(/,/g, '');
     }
   }
 
@@ -123,11 +141,11 @@ export function rankItems(rows: RowData[]): RankedItem[] {
 
 function significantDecimals(value: number): number {
   const decimals = 1 - Math.floor(Math.log10(value)); // two significant digits
-  return Math.min(8, Math.max(2, decimals));
+  return Math.min(12, Math.max(2, decimals));
 }
 
 /** One shared decimal count for the unit-price column: at least 2, enough for 2 significant digits,
- *  and increased (up to 8) until genuinely different values no longer look identical. */
+ *  and increased (up to 12) until genuinely different values no longer look identical. */
 export function chooseDecimals(values: number[]): number {
   if (values.length === 0) return 2;
   let decimals = Math.max(...values.map(significantDecimals));
@@ -141,7 +159,7 @@ export function chooseDecimals(values: number[]): number {
     }
     return false;
   };
-  while (decimals < 8 && collides(decimals)) decimals++;
+  while (decimals < 12 && collides(decimals)) decimals++;
   return decimals;
 }
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { defaultState } from './storage';
 
@@ -14,7 +14,10 @@ async function fill(user: ReturnType<typeof userEvent.setup>, label: string, p: 
 }
 
 beforeEach(() => localStorage.clear());
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('App', () => {
   it('accepts only digits and a dot, normalizing decimal comma', async () => {
@@ -25,6 +28,9 @@ describe('App', () => {
 
     await user.clear(price('A'));
     await user.type(price('A'), '1,5');
+    // The raw text stays visible while the field is focused (N-001); blur commits the value.
+    expect(price('A').value).toBe('1,5');
+    await user.tab();
     expect(price('A').value).toBe('1.5');
   });
 
@@ -122,13 +128,18 @@ describe('App', () => {
     expect(screen.getByText('Result')).toBeTruthy();
   });
 
-  it('limits the list to 10 items', async () => {
+  it('explains the 10-item cap instead of disabling Add', async () => {
     const user = userEvent.setup();
     render(<App initial={defaultState()} />);
     const add = screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement;
     for (let i = 0; i < 8; i++) await user.click(add);
     expect(screen.getByLabelText('Price of item J')).toBeTruthy();
-    expect(add.disabled).toBe(true);
+    expect(add.disabled).toBe(false);
+    expect(add.getAttribute('aria-disabled')).toBe('true');
+
+    await user.click(add);
+    expect(screen.getByText('Maximum 10 items')).toBeTruthy();
+    expect(screen.queryByLabelText('Price of item K')).toBeNull();
   });
 
   it('persists data, language and theme in localStorage and restores them', async () => {
@@ -212,5 +223,134 @@ describe('App', () => {
     const mintBtn = screen.getByRole('radio', { name: /Mint|มิ้นต์/ });
     expect(document.activeElement).toBe(mintBtn);
     expect(mintBtn.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('moves focus with the unit selection using arrow keys (F-004)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    const g = screen.getByRole('radio', { name: 'g' });
+    g.focus();
+    expect(document.activeElement).toBe(g);
+
+    await user.keyboard('{ArrowRight}');
+    const ml = screen.getByRole('radio', { name: 'ml' });
+    expect(document.activeElement).toBe(ml);
+    expect(ml.getAttribute('aria-checked')).toBe('true');
+
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(g);
+    expect(g.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('moves focus to the surviving row after deleting a middle or last row (F-007)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await fill(user, 'A', '1', '1');
+    await fill(user, 'B', '2', '2');
+    await fill(user, 'C', '3', '4');
+
+    await user.click(screen.getByRole('button', { name: 'Delete item B' }));
+    expect(document.activeElement).toBe(price('B'));
+    expect(price('B').value).toBe('3');
+
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await user.click(screen.getByRole('button', { name: 'Delete item C' }));
+    expect(document.activeElement).toBe(price('B'));
+  });
+
+  it('keeps typed thousands separators visible and commits the grouped value (N-001)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+
+    await user.type(price('A'), '1,000');
+    expect(price('A').value).toBe('1,000');
+    await user.tab();
+    expect(price('A').value).toBe('1000');
+
+    await user.clear(price('A'));
+    await user.type(price('A'), '1,234.50');
+    expect(price('A').value).toBe('1,234.50');
+    await user.tab();
+    expect(price('A').value).toBe('1234.50');
+  });
+
+  it('re-renders the toast text in the new language (N-002)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await user.click(screen.getByRole('button', { name: 'Delete item A' }));
+    expect(screen.getByText('Item A deleted')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Menu' }));
+    await user.click(screen.getByRole('radio', { name: 'TH' }));
+    expect(screen.getByText('ลบสินค้า A แล้ว')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'เลิกทำ' })).toBeTruthy();
+  });
+
+  it('re-renders the toast text when the language changes in another tab (N-002)', () => {
+    render(<App initial={defaultState()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete item A' }));
+    expect(screen.getByText('Item A deleted')).toBeTruthy();
+
+    const updated = { ...defaultState(), lang: 'th' as const };
+    localStorage.setItem('value-compare:state:v1', JSON.stringify(updated));
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'value-compare:state:v1',
+          newValue: JSON.stringify(updated),
+        }),
+      );
+    });
+
+    expect(screen.getByText('ลบสินค้า A แล้ว')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'เลิกทำ' })).toBeTruthy();
+  });
+
+  it('focuses the restored row after Undo (N-003)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await fill(user, 'A', '1', '1');
+    await fill(user, 'B', '2', '3');
+    await user.click(screen.getByRole('button', { name: 'Delete item A' }));
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' });
+    undoBtn.focus();
+    expect(document.activeElement).toBe(undoBtn);
+    await user.keyboard('{Enter}');
+
+    expect(price('A').value).toBe('1');
+    expect(document.activeElement).toBe(price('A'));
+  });
+
+  it('moves focus to Add when the Undo toast expires after 10 s (F-008/N-003)', () => {
+    vi.useFakeTimers();
+    render(<App initial={defaultState()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete item A' }));
+    const undoBtn = screen.getByRole('button', { name: 'Undo' });
+    undoBtn.focus();
+
+    act(() => {
+      vi.advanceTimersByTime(9999);
+    });
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add' }));
+  });
+
+  it('exposes the result table with a labelled caption reference and column scopes (N-007)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await fill(user, 'A', '10', '10');
+    await fill(user, 'B', '15', '20');
+
+    expect(screen.getByRole('table', { name: 'Result' })).toBeTruthy();
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers).toHaveLength(5);
+    for (const th of headers) expect(th.getAttribute('scope')).toBe('col');
   });
 });

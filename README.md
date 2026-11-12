@@ -13,27 +13,96 @@ npm run build      # type-check + production build into dist/
 npm run preview    # serve the production build (service worker active)
 ```
 
+Requires Node.js 22 or newer (`engines` in `package.json`; CI uses Node 22).
+
 ## Deploy to GitHub Pages
 
 1. Create a GitHub repository named `value-compare` and push this project to the `main` branch.
 2. In the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. Every push to `main` runs `.github/workflows/deploy.yml` (install, test, build, deploy).
+3. Every push to `main` runs `.github/workflows/deploy.yml` (install, audit, test, build, deploy).
    The app is served at `https://<your-username>.github.io/value-compare/`.
 
-If the repository has a different name, change the base path in one of two ways:
-set `VITE_BASE=/your-repo-name/` for the build, or edit the default in `vite.config.ts`.
+The default base path is `/value-compare/`. Override it with `VITE_BASE` (for example `VITE_BASE=/my-repo/ npm run build`),
+or edit the default in `vite.config.ts`. `VITE_BASE` must keep its leading and trailing slashes.
 
 ## Releasing a new version
 
-- Bump `version` in `package.json`. The top-right badge shows major.minor only (`1.3.0` is shown as `v1.3`), so raise the minor number for releases users should see.
+- Bump `version` in `package.json`. The top-right badge shows major.minor only (`1.4.0` is shown as `v1.4`), so raise the
+  **minor** number for any change users can see. Patch releases are for internal-only changes.
+- `npm version minor --no-git-tag-version` updates `package.json` and both project-owned version fields in
+  `package-lock.json` in one step. Do not edit third-party `"version"` entries in the lockfile.
 - After deploying, tapping the version badge in the installed app checks for a new service worker
   and reloads into the latest version. If none exists it shows "You are on the latest version".
+- Release checklist: `npm test`, `npm run build`, `npm audit --omit=dev`, then a production `npm run preview` check
+  (offline reload and update flow).
 
 ## Install on iPhone
 
 Open the site in Safari → Share → **Add to Home Screen**.
 
+The status bar is intentionally opaque (`apple-mobile-web-app-status-bar-style: black`), because translucent white
+status-bar glyphs are unreadable on the five light themes.
+
+## Launch behaviour
+
+- The Web App Manifest keeps `theme_color` and `background_color` at `#ffffff`; these govern the install splash and
+  the very first paint only. A single manifest cannot follow the in-app theme.
+- `applyTheme()` updates the runtime `<meta name="theme-color">` on every theme change, so browser chrome follows the
+  selected theme after launch.
+- The manifest allows any orientation; the layout supports portrait and landscape with safe-area insets.
+- A sub-300 ms first-paint flash is possible on dark themes while the module script applies the stored theme.
+- Manifest changes reach existing installs only after the browser refreshes the manifest (or the app is reinstalled).
+
+## Input and calculation notes
+
+- Unit price is `price ÷ quantity` at full precision; ranking compares the full values. Rounding happens only when the
+  result is displayed.
+- A comma followed by exactly three digits is treated as a grouping separator (`1,000` → `1000`); a comma followed by
+  one or two digits, or at the end, is a decimal comma (`1,5` → `1.5`). Full-width digits, Thai digits, Arabic-Indic
+  digits and the ideographic full stop are normalised before parsing.
+- While a field is focused, text containing a separator is shown exactly as typed; the canonical sanitized value is
+  committed on blur or Enter.
+- Multi-tab edits are last-write-wins: another tab's saved state replaces the local draft. This is a known trade-off;
+  see the release notes.
+
+## Accessibility and browser support
+
+- Text contrast is at least 4.5:1 on backgrounds and surfaces in all 10 themes; best-deal and destructive-action
+  pairs meet their thresholds; non-text borders are at least 3:1.
+- Interactive targets are at least 44 × 44 CSS px (inputs, unit toggle, delete, menu, version badge, toast actions).
+- All controls are keyboard operable: rows, Add/Clear/Delete, Undo, unit toggle, the menu drawer and theme/language
+  radio groups.
+- iOS status-bar appearance and screen-reader announcement timing are platform behaviours and require device
+  verification; the app does not claim those as verified in CI.
+- Browser baseline: Chrome/Edge 111+, Safari/iOS 16.2+, Firefox 113+ for native `color-mix`. Older engines fall back
+  to the solid `--line` border and the non-mixed button colours via `@supports`. `inert` requires iOS 15.5+;
+  `100dvh` falls back to `100vh`.
+
+## Dependency and security notes
+
+- No third-party runtime requests: the app is self-hosted and the CSP allows only `'self'` scripts, styles and images
+  (plus `data:` images). The meta policy also sets `base-uri 'none'`, `form-action 'none'` and `object-src 'none'`.
+- `npm audit --omit=dev` is the CI gate and reports 0 vulnerabilities. `npm audit` (including dev tooling) reports
+  advisories in the Vitest/Tinypool and Workbox build toolchain; they are build/test-time only and are accepted until
+  a planned major toolchain upgrade. Do not run `npm audit fix --force` before a release.
+- `workbox-window` is listed under `dependencies` because its code ships in the production bundle.
+
 ## Updates
+
+### v1.4.0 (v1.4)
+
+Audit remediation release:
+
+- **Input correctness**: typed thousands separators no longer turn `1,000` into `1.000`; full-width, Thai,
+  Arabic-Indic and ideographic numeric input is normalised without changing magnitude. Very small but distinct unit
+  prices no longer display identically.
+- **Accessibility**: borders meet 3:1 in all 10 themes; unit-toggle buttons are 44 px tall; arrow keys move focus with
+  the unit selection; deleting a middle row restores focus to the surviving row; Undo returns focus to the restored
+  row; the result table has a labelled caption reference and column scopes; the live region stays exposed while empty.
+- **Undo window**: the Undo toast now stays for 10 seconds. Informational toasts keep their 3–5 second timers.
+- **Toast language**: toast text follows the current language, including a language change from another tab.
+- **PWA polish**: manifest orientation is `any`; iOS uses an opaque status bar; icons use relative paths; the CSP
+  gains `base-uri`, `form-action` and `object-src`; the 10-item cap explains itself instead of disabling Add.
 
 ### v1.3.0 (v1.3)
 
@@ -58,7 +127,8 @@ Comprehensive audit validation and remediation release improving calculation cor
   - Expanded interactive targets (`.del`, `.version`, `.icon-btn`, `.seg`, `.toast button`) to 44 × 44 CSS px.
   - Added horizontal safe area insets (`max(18px, env(safe-area-inset-*))`) for landscape mobile devices.
 - **Theming & WCAG 2.2 AA Contrast**:
-  - Deepened Paper theme best-deal green (`#0b753a`, 5.46:1 contrast) and Plum theme clear button (`#e880a4`, 4.82:1 contrast under `color-mix`), achieving 100% WCAG 2.2 AA compliance across all 10 themes.
+  - Deepened Paper theme best-deal green (`#0b753a`) and Plum theme clear button (`#e880a4`); text, best-deal and
+    destructive-action pairs meet their WCAG 2.2 AA thresholds in all 10 themes.
 - **Resilience & Storage**:
   - Added React 18 top-level `ErrorBoundary` with localized crash screen and state reset capability.
   - Graceful handling and user-facing warning toast on `QuotaExceededError` during `saveState()`.
@@ -66,16 +136,16 @@ Comprehensive audit validation and remediation release improving calculation cor
 - **PWA & CI/CD**:
   - Eliminated duplicate asset precaching in `dist/sw.js` (reduced precache from 16 to 10 entries).
   - Added Web App Manifest `id` member.
-  - Added `apple-mobile-web-app-status-bar-style: black-translucent` and Content-Security-Policy (CSP) meta tags.
+  - Added `apple-mobile-web-app-status-bar-style` and Content-Security-Policy (CSP) meta tags.
   - Pinned GitHub Actions to immutable 40-character commit SHAs and added automated CI `npm audit --omit=dev` verification.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `src/logic.ts` | Number sanitising (with smart decimal comma & Thai numerals), unit price, competition ranking, formatting |
-| `src/App.tsx` | Main screen: rows, Add/Clear/Delete/Undo, Result table, multi-tab sync, update check |
-| `src/Menu.tsx` | Hamburger drawer: language (EN/TH) and 10 WCAG-compliant themes (5 light, 5 dark) with roving focus |
+| `src/logic.ts` | Number sanitising (Unicode digits, grouping/decimal commas), unit price, competition ranking, formatting |
+| `src/App.tsx` | Main screen: rows, Add/Clear/Delete/Undo, draft buffer, Result table, multi-tab sync, update check |
+| `src/Menu.tsx` | Hamburger drawer: language (EN/TH) and 10 themes (5 light, 5 dark) with roving focus |
 | `src/ErrorBoundary.tsx` | Top-level crash boundary with app reset capability |
 | `src/themes.ts`, `src/i18n.ts`, `src/storage.ts` | Theme palettes, texts, Local Storage persistence |
 | `src/*.test.ts(x)` | Vitest unit and component tests (logic, UI, contrast matrix, error boundary) |

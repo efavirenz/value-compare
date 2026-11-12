@@ -17,13 +17,36 @@ describe('sanitizeNumber', () => {
     expect(sanitizeNumber('1,000')).toBe('1000');
     expect(sanitizeNumber('1,250.50')).toBe('1250.50');
     expect(sanitizeNumber('1.2.3')).toBe('1.23');
-    expect(sanitizeNumber('١٢abc.5')).toBe('.5');
+    expect(sanitizeNumber('١٢abc.5')).toBe('12.5');
   });
 
   it('converts Thai numerals to Arabic digits', () => {
     expect(sanitizeNumber('๑๒.๕')).toBe('12.5');
     expect(sanitizeNumber('๑,๐๐๐')).toBe('1000');
     expect(sanitizeNumber('๒๕๐')).toBe('250');
+  });
+
+  it('normalises full-width and other non-ASCII digits without changing magnitude (F-006)', () => {
+    expect(sanitizeNumber('１２.５')).toBe('12.5');
+    expect(sanitizeNumber('1。5')).toBe('1.5');
+    expect(sanitizeNumber('1，5')).toBe('1.5');
+    expect(sanitizeNumber('١٢٣')).toBe('123');
+    expect(sanitizeNumber('۱۲۳')).toBe('123');
+    expect(sanitizeNumber('١٫٥')).toBe('1.5');
+  });
+
+  it('treats a comma followed by exactly three digits as grouping (N-001)', () => {
+    expect(sanitizeNumber('1,000')).toBe('1000');
+    expect(sanitizeNumber('12,345')).toBe('12345');
+    expect(sanitizeNumber('1234,567')).toBe('1234567');
+    expect(sanitizeNumber('1,234,567')).toBe('1234567');
+  });
+
+  it('treats a comma followed by one or two digits, or at the end, as a decimal comma', () => {
+    expect(sanitizeNumber('1,5')).toBe('1.5');
+    expect(sanitizeNumber('1,50')).toBe('1.50');
+    expect(sanitizeNumber('1,')).toBe('1.');
+    expect(sanitizeNumber('1,00,000')).toBe('100000');
   });
 });
 
@@ -110,6 +133,23 @@ describe('formatting', () => {
     const d = chooseDecimals([0.75, 0.7501]);
     expect(d).toBeGreaterThanOrEqual(4);
     expect(formatUnitPrice(0.75, d)).not.toBe(formatUnitPrice(0.7501, d));
+  });
+
+  it('keeps distinct sub-micro unit prices distinguishable (F-005)', () => {
+    const ranked = rankItems([
+      { price: '5', qty: '100000000' },
+      { price: '5.1', qty: '100000000' },
+    ]);
+    expect(ranked.map((r) => r.rank)).toEqual([1, 2]);
+    const d = chooseDecimals(ranked.map((r) => r.unitPrice));
+    const texts = ranked.map((r) => formatUnitPrice(r.unitPrice, d));
+    expect(texts[0]).not.toBe(texts[1]);
+  });
+
+  it('keeps distinct 1e-12 unit prices distinguishable', () => {
+    const values = [1e-12, 2e-12];
+    const d = chooseDecimals(values);
+    expect(formatUnitPrice(values[0], d)).not.toBe(formatUnitPrice(values[1], d));
   });
 
   it('formats percentages', () => {

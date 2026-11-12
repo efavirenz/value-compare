@@ -30,7 +30,7 @@ describe('storage resilience & hostile payloads (Rule R4)', () => {
   });
 
   it('sanitizes oversized row arrays (> 10 items) and clamps to MAX_ITEMS', () => {
-    const hugeRows = Array.from({ length: 1000 }, (_, i) => ({
+    const hugeRows = Array.from({ length: 10000 }, (_, i) => ({
       price: `${i + 1}`,
       qty: '10',
     }));
@@ -110,5 +110,18 @@ describe('storage resilience & hostile payloads (Rule R4)', () => {
     const res = saveState(defaultState());
     expect(res).toBe(true);
     expect(localStorage.getItem(KEY)).toBeTruthy();
+  });
+
+  it('loadState returns defaults when localStorage.getItem throws', () => {
+    const origGetItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = () => {
+      throw new DOMException('Storage is blocked', 'SecurityError');
+    };
+
+    try {
+      expect(loadState()).toEqual(defaultState());
+    } finally {
+      Storage.prototype.getItem = origGetItem;
+    }
   });
 });

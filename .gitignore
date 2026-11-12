@@ -19,6 +19,11 @@ node_modules/
 # Icon generation environment (script is source; keep the PNG output)
 __pycache__/
 
+# Local audit briefs and generated reports (not part of the shipped app)
 _NoGit/
+reports/
 
 AGENTS.md
+
+# Serena local project configuration and memories
+.serena/

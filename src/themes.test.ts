@@ -66,6 +66,14 @@ describe('Theme Contrast (WCAG 2.2 AA)', () => {
         const clearBg = mix(theme.vars.clear, 55, theme.vars.surface);
         expect(contrast(theme.vars.text, clearBg)).toBeGreaterThanOrEqual(4.5);
       });
+
+      it('satisfies non-text border contrast on bg and surface (>= 3.0:1)', () => {
+        // Must match the --border alpha in styles.css (65%).
+        const borderOnBg = mix(theme.vars.line, 65, theme.vars.bg);
+        const borderOnSurface = mix(theme.vars.line, 65, theme.vars.surface);
+        expect(contrast(borderOnBg, theme.vars.bg)).toBeGreaterThanOrEqual(3.0);
+        expect(contrast(borderOnSurface, theme.vars.surface)).toBeGreaterThanOrEqual(3.0);
+      });
     });
   });
 });

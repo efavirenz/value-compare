@@ -18,10 +18,12 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
-/* Softer hairline borders where color-mix is supported (iOS 16.2+, all current browsers). */
+/* Softer hairline borders where color-mix is supported (iOS 16.2+, all current browsers).
+   65% is the smallest round mix that keeps the rendered border at >= 3:1 (WCAG 1.4.11)
+   against both --bg and --surface in all 10 themes (worst case 3.37:1). */
 @supports (color: color-mix(in srgb, red, blue)) {
   :root {
-    --border: color-mix(in srgb, var(--line) 28%, transparent);
+    --border: color-mix(in srgb, var(--line) 65%, transparent);
   }
 }
 
@@ -229,7 +231,6 @@ button {
 .seg {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  height: 2.75rem;
   padding: 3px;
   gap: 2px;
   border: 1px solid var(--border);
@@ -238,6 +239,7 @@ button {
 }
 
 .seg button {
+  min-height: 44px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -249,10 +251,6 @@ button {
 .seg button[aria-pressed='true'] {
   background: var(--text);
   color: var(--bg);
-}
-
-.seg.wide {
-  height: 2.75rem;
 }
 
 /* ---- actions ------------------------------------------------------------------------------ */
@@ -377,21 +375,8 @@ tr.best td {
   animation: toast-in 0.18s ease-out;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 .toast.is-hidden {
   opacity: 0;
-  visibility: hidden;
   pointer-events: none;
 }
 
