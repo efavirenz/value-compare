@@ -41,25 +41,31 @@ function toAsciiDigits(input: string): string {
   return out;
 }
 
+function normalizeRaw(raw: string): string {
+  // Normalise full-width digits/separators and map ideographic/Arabic decimal marks to ".",
+  // then strip non-numeric characters so trailing units or spaces cannot break grouping rules.
+  return toAsciiDigits(raw.normalize('NFKC').replace(/[。٫]/g, '.')).replace(/[^0-9.,]/g, '');
+}
+
 /**
  * Keep only digits 0-9 and a single decimal point.
  * NFKC and the digit maps normalise full-width and non-ASCII digits before anything is dropped,
  * so an unmappable character can never silently change the magnitude of a value.
  */
 export function sanitizeNumber(raw: string): string {
-  // Normalise full-width digits/separators and map ideographic/Arabic decimal marks to ".".
-  let normalized = toAsciiDigits(raw.normalize('NFKC').replace(/[。٫]/g, '.'));
+  let normalized = normalizeRaw(raw);
 
-  // Comma policy: a comma followed by exactly three digits is grouping; a comma followed by
-  // one or two digits, or at the end of the string, is a decimal comma.
+  // Comma policy: a comma followed by exactly three digits with a non-zero integer prefix is
+  // grouping; a comma with a leading-zero/empty prefix, 1-2 digits, or trailing is a decimal comma.
   if (normalized.includes('.')) {
     normalized = normalized.replace(/,/g, '');
-  } else if (/^\d{1,3}(,\d{3})+$/.test(normalized.trim())) {
+  } else if (/^[1-9]\d{0,2}(,\d{3})+$/.test(normalized)) {
     normalized = normalized.replace(/,/g, '');
   } else {
     const parts = normalized.split(',');
     if (parts.length === 2) {
-      normalized = /^\d{3}$/.test(parts[1]) ? parts.join('') : parts.join('.');
+      normalized =
+        /^[1-9]\d*$/.test(parts[0]) && /^\d{3}$/.test(parts[1]) ? parts.join('') : parts.join('.');
     } else if (parts.length > 2) {
       normalized = normalized.replace(/,/g, '');
     }
@@ -78,6 +84,34 @@ export function sanitizeNumber(raw: string): string {
   return out.slice(0, MAX_INPUT_LENGTH);
 }
 
+/**
+ * Sanitize an in-progress input string for display while focused.
+ * Returns null when the normalized text has no comma (so the committed value is shown directly),
+ * or keeps up to MAX_INPUT_LENGTH digits/decimal characters along with their grouping/decimal commas.
+ */
+export function sanitizeDraft(raw: string): string | null {
+  const normalized = normalizeRaw(raw);
+  if (!normalized.includes(',')) return null;
+  let out = '';
+  let valueChars = 0;
+  let seenDot = false;
+  for (const ch of normalized) {
+    if (ch === ',') {
+      if (valueChars < MAX_INPUT_LENGTH && out.length < MAX_INPUT_LENGTH * 2) out += ch;
+    } else if (ch >= '0' && ch <= '9') {
+      if (valueChars >= MAX_INPUT_LENGTH) break;
+      out += ch;
+      valueChars++;
+    } else if (ch === '.' && !seenDot) {
+      if (valueChars >= MAX_INPUT_LENGTH) break;
+      seenDot = true;
+      out += ch;
+      valueChars++;
+    }
+  }
+  return out.includes(',') ? out : null;
+}
+
 /** Returns a number > 0, or null when the text is empty, "." or zero. */
 export function parsePositive(text: string): number | null {
   if (!/^\d*\.?\d*$/.test(text)) return null;
@@ -90,6 +124,7 @@ export function itemLabel(index: number): string {
 }
 
 export function nearlyEqual(a: number, b: number): boolean {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   return Math.abs(a - b) <= EQUALITY_TOLERANCE * Math.max(Math.abs(a), Math.abs(b));
 }
 
@@ -111,13 +146,15 @@ export function rankItems(rows: RowData[]): RankedItem[] {
     const price = parsePositive(row.price);
     const qty = parsePositive(row.qty);
     if (price === null || qty === null) return;
+    const unitPrice = price / qty;
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) return;
     items.push({
       index,
       label: itemLabel(index),
       priceText: normalizeNumberText(row.price),
       price,
       qty,
-      unitPrice: price / qty,
+      unitPrice,
       rank: 0,
       pct: 0,
     });
@@ -140,6 +177,8 @@ export function rankItems(rows: RowData[]): RankedItem[] {
 }
 
 function significantDecimals(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 2;
+  if (value < 1e-12) return 2;
   const decimals = 1 - Math.floor(Math.log10(value)); // two significant digits
   return Math.min(12, Math.max(2, decimals));
 }
@@ -152,7 +191,10 @@ export function chooseDecimals(values: number[]): number {
   const collides = (d: number) => {
     for (let i = 0; i < values.length; i++) {
       for (let j = i + 1; j < values.length; j++) {
-        if (!nearlyEqual(values[i], values[j]) && values[i].toFixed(d) === values[j].toFixed(d)) {
+        if (
+          !nearlyEqual(values[i], values[j]) &&
+          formatUnitPrice(values[i], d) === formatUnitPrice(values[j], d)
+        ) {
           return true;
         }
       }
@@ -165,8 +207,12 @@ export function chooseDecimals(values: number[]): number {
 
 export function formatUnitPrice(value: number, decimals: number): string {
   if (!Number.isFinite(value)) return '0.00';
+  if (value > 0 && value < 1e-12) {
+    return value.toExponential(Math.min(9, Math.max(2, decimals)));
+  }
   if (value >= 1e21) {
     return value.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
       useGrouping: false,
     });
@@ -176,7 +222,7 @@ export function formatUnitPrice(value: number, decimals: number): string {
 
 /** 0 -> "0%", 6.67 -> "+6.7%", 33.3 -> "+33%" (1 decimal below 10%, whole numbers from 10%). */
 export function formatPercent(pct: number): string {
-  if (pct <= 0) return '0%';
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
   if (pct < 0.05) return '+<0.1%';
   if (pct < 10) return `+${parseFloat(pct.toFixed(1))}%`;
   return `+${Math.round(pct)}%`;

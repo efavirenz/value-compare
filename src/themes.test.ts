@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { themes, type Theme } from './themes';
 
@@ -75,5 +77,88 @@ describe('Theme Contrast (WCAG 2.2 AA)', () => {
         expect(contrast(borderOnSurface, theme.vars.surface)).toBeGreaterThanOrEqual(3.0);
       });
     });
+  });
+});
+
+describe('CSS Invariants', () => {
+  const css = readFileSync(resolve(__dirname, 'styles.css'), 'utf-8');
+
+  it('preserves visible focus indicators on Rank-1 and standard input fields (A2-03)', () => {
+    const fieldFocusIdx = css.indexOf('.field:focus {');
+    const fieldFocusVisibleIdx = css.indexOf('.field:focus-visible {');
+    expect(fieldFocusIdx).toBeGreaterThan(-1);
+    expect(fieldFocusVisibleIdx).toBeGreaterThan(fieldFocusIdx);
+    const focusVisibleBlock = css.slice(fieldFocusVisibleIdx, css.indexOf('}', fieldFocusVisibleIdx) + 1);
+    expect(focusVisibleBlock).toContain('outline: 2px solid var(--text)');
+
+    const bestFieldIdx = css.indexOf('.row.is-best .field {');
+    const bestFieldFocusIdx = css.indexOf('.row.is-best .field:focus {');
+    expect(bestFieldIdx).toBeGreaterThan(-1);
+    expect(bestFieldFocusIdx).toBeGreaterThan(bestFieldIdx);
+    const bestFocusBlock = css.slice(bestFieldFocusIdx, css.indexOf('}', bestFieldFocusIdx) + 1);
+    expect(bestFocusBlock).toContain('border-color:');
+    expect(bestFocusBlock).toContain('box-shadow:');
+  });
+
+  it('keeps unit toggle buttons at least 44x44px on 320px viewports (A2-09)', () => {
+    const segBtnIdx = css.indexOf('.seg button {');
+    expect(segBtnIdx).toBeGreaterThan(-1);
+    const segBtnBlock = css.slice(segBtnIdx, css.indexOf('}', segBtnIdx) + 1);
+    expect(segBtnBlock).toContain('min-width: 44px;');
+    expect(segBtnBlock).toContain('min-height: 44px;');
+
+    const narrowIdx = css.indexOf('@media (max-width: 359px)');
+    expect(narrowIdx).toBeGreaterThan(-1);
+    const narrowSlice = css.slice(narrowIdx, narrowIdx + 500);
+    expect(narrowSlice).toContain('max(10px, env(safe-area-inset-left, 0px))');
+    expect(narrowSlice).toContain('max(10px, env(safe-area-inset-right, 0px))');
+    expect(narrowSlice).toContain('grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1fr) 2.75rem;');
+    expect(narrowSlice).toContain('column-gap: 6px;');
+
+    // Geometry check at 320px: 20px side padding, 32px label + 44px delete + 3*6px gaps = 94px.
+    // Inside .seg: 1px*2 border + 3px*2 padding + 2px gap = 10px.
+    const oneFr = (320 - 20 - (32 + 44 + 18)) / 2;
+    const segButtonWidth = (oneFr - 10) / 2;
+    expect(segButtonWidth).toBeGreaterThanOrEqual(44);
+  });
+
+  it('styles .pill[aria-disabled="true"] visually while keeping cursor: not-allowed on :disabled only (A2-10)', () => {
+    const selector = ".pill[aria-disabled='true']";
+    const idx = css.indexOf(selector);
+    expect(idx).toBeGreaterThan(-1);
+    const block = css.slice(idx, css.indexOf('}', idx) + 1);
+    expect(block).toContain('opacity: 0.45;');
+    expect(block).toContain('box-shadow: none;');
+    expect(block).not.toContain('cursor: not-allowed');
+  });
+});
+
+describe('Repository Invariants', () => {
+  it('uses named exports only across src/ (A2-06)', () => {
+    const files = readdirSync(__dirname).filter((f) => /\.(ts|tsx)$/.test(f));
+    const offenders = files.filter((f) =>
+      /^\s*export\s+default\b/m.test(readFileSync(resolve(__dirname, f), 'utf-8')),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps deploy.yml actions SHA-pinned and restricts write permissions to deploy job (A1-04)', () => {
+    const workflow = readFileSync(resolve(__dirname, '../.github/workflows/deploy.yml'), 'utf-8');
+    const usesLines = workflow.match(/uses:\s*\S+/g) ?? [];
+    expect(usesLines.length).toBeGreaterThan(0);
+    for (const line of usesLines) {
+      expect(line).toMatch(/@[0-9a-f]{40}$/);
+    }
+
+    const deployIdx = workflow.indexOf('  deploy:');
+    expect(deployIdx).toBeGreaterThan(-1);
+    const beforeDeploy = workflow.slice(0, deployIdx);
+    const deployJob = workflow.slice(deployIdx);
+
+    expect(beforeDeploy).not.toContain('id-token: write');
+    expect(beforeDeploy).not.toContain('pages: write');
+    expect(beforeDeploy).not.toContain('actions/configure-pages');
+    expect(deployJob).toContain('pages: write');
+    expect(deployJob).toContain('id-token: write');
   });
 });

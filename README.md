@@ -57,10 +57,13 @@ status-bar glyphs are unreadable on the five light themes.
 
 - Unit price is `price ÷ quantity` at full precision; ranking compares the full values. Rounding happens only when the
   result is displayed.
-- A comma followed by exactly three digits is treated as a grouping separator (`1,000` → `1000`); a comma followed by
-  one or two digits, or at the end, is a decimal comma (`1,5` → `1.5`). Full-width digits, Thai digits, Arabic-Indic
+- Non-numeric characters (spaces, units such as `g`, `ml`, or `บาท`) are stripped before comma grouping is evaluated.
+  A comma followed by exactly three digits with a non-zero integer prefix is treated as a grouping separator
+  (`1,000` → `1000`); a comma with a leading-zero or empty prefix (`0,500` → `0.500`, `,500` → `.500`), followed by
+  one or two digits (`1,5` → `1.5`), or at the end is a decimal comma. Full-width digits, Thai digits, Arabic-Indic
   digits and the ideographic full stop are normalised before parsing.
-- While a field is focused, text containing a separator is shown exactly as typed; the canonical sanitized value is
+- While a field is focused, text containing a separator is kept sanitized (non-numeric characters removed and
+  full-width commas normalised, preserving up to 12 digits/decimal characters); the canonical sanitized value is
   committed on blur or Enter.
 - Multi-tab edits are last-write-wins: another tab's saved state replaces the local draft. This is a known trade-off;
   see the release notes.
@@ -88,6 +91,29 @@ status-bar glyphs are unreadable on the five light themes.
 - `workbox-window` is listed under `dependencies` because its code ships in the production bundle.
 
 ## Updates
+
+### v1.5.0 (v1.5)
+
+Audit remediation release (Phase 3):
+
+- **Input & numeric correctness**: strip trailing units/text before comma grouping (`1,000 g` → `1000`) and treat
+  leading-zero/empty-prefix commas as decimals (`0,500` → `0.500`, `,500` → `.500`); sanitize focused draft input,
+  normalise typed full-width commas (`１，０００`), and preserve 12-digit grouped values without truncation. Format
+  distinct sub-`1e-12` unit prices in compact scientific notation (`5.00e-22`, `1.00e-21`), preserve
+  `minimumFractionDigits` at `≥ 1e21`, and guard `rankItems`/`nearlyEqual`/`formatPercent`/`significantDecimals`
+  against overflowing or non-finite values.
+- **Accessibility & keyboard UX**: restore visible focus rings on Rank-1 and standard inputs; stop expiring unfocused
+  toasts from stealing focus to `Add`; trap `Tab`/`Shift+Tab` inside `Menu` even when focus starts outside the drawer
+  and disable/lower the Undo button behind `aria-modal="true"`; support `ArrowUp`/`ArrowDown` on the unit
+  `radiogroup`; keep unit-toggle buttons ≥ 44×44 px on 320 px viewports; style `aria-disabled="true"` on `Add`;
+  make the horizontally scrollable result table wrapper keyboard-focusable (`tabIndex={0}`, `role="region"`).
+- **Resilience & multi-tab sync**: dismiss stale Undo snapshots when remote storage updates rows (while preserving
+  translated Undo when only language/theme/unit changes); handle `localStorage.clear()` (`e.key === null`); report
+  failed/timed-out service worker installs as `checkFailed` instead of `latest`, and guard `needRefresh` updates
+  against double-taps and rejections.
+- **Code invariants & CI security**: convert `App`, `Menu`, and `ErrorBoundary` to named exports (enforced by tests);
+  restrict `.github/workflows/deploy.yml` top-level permissions to `contents: read`, remove unused
+  `actions/configure-pages`, and scope `pages: write` / `id-token: write` strictly to the `deploy` job.
 
 ### v1.4.0 (v1.4)
 

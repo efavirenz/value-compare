@@ -2,7 +2,22 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import App from './App';
+
+const pwaMock = vi.hoisted(() => ({
+  needRefresh: false,
+  updateServiceWorker: vi.fn<(reloadPage?: boolean) => Promise<void>>(() => Promise.resolve()),
+  setOfflineReady: vi.fn<(value: boolean) => void>(),
+}));
+
+vi.mock('virtual:pwa-register/react', () => ({
+  useRegisterSW: () => ({
+    offlineReady: [false, pwaMock.setOfflineReady] as const,
+    needRefresh: [pwaMock.needRefresh, vi.fn()] as const,
+    updateServiceWorker: pwaMock.updateServiceWorker,
+  }),
+}));
+
+import { App } from './App';
 import { defaultState } from './storage';
 
 const price = (label: string) => screen.getByLabelText(`Price of item ${label}`) as HTMLInputElement;
@@ -13,10 +28,22 @@ async function fill(user: ReturnType<typeof userEvent.setup>, label: string, p: 
   await user.type(qty(label), q);
 }
 
-beforeEach(() => localStorage.clear());
+const origServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+
+beforeEach(() => {
+  localStorage.clear();
+  pwaMock.needRefresh = false;
+  pwaMock.updateServiceWorker.mockReset().mockImplementation(() => Promise.resolve());
+  pwaMock.setOfflineReady.mockReset();
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  if (origServiceWorkerDescriptor) {
+    Object.defineProperty(navigator, 'serviceWorker', origServiceWorkerDescriptor);
+  } else {
+    delete (navigator as { serviceWorker?: ServiceWorkerContainer }).serviceWorker;
+  }
 });
 
 describe('App', () => {
@@ -211,6 +238,51 @@ describe('App', () => {
     expect(price('B').value).toBe('199');
   });
 
+  it('dismisses a stale Undo toast when remote storage updates rows (A1-03)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await fill(user, 'A', '10', '10');
+    await fill(user, 'B', '20', '20');
+    await user.click(screen.getByRole('button', { name: 'Delete item A' }));
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+
+    const updated = {
+      ...defaultState(),
+      rows: [
+        { price: '99', qty: '10' },
+        { price: '199', qty: '20' },
+      ],
+    };
+    localStorage.setItem('value-compare:state:v1', JSON.stringify(updated));
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'value-compare:state:v1',
+          newValue: JSON.stringify(updated),
+        }),
+      );
+    });
+
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(price('A').value).toBe('99');
+    expect(price('B').value).toBe('199');
+  });
+
+  it('resets rows when another tab calls localStorage.clear() (e.key === null) (A2-12)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await fill(user, 'A', '10', '10');
+    await fill(user, 'B', '20', '20');
+
+    localStorage.clear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+
+    expect(price('A').value).toBe('');
+    expect(price('B').value).toBe('');
+  });
+
   it('navigates themes with arrow keys in Menu (F-004)', async () => {
     const user = userEvent.setup();
     render(<App initial={defaultState()} />);
@@ -238,6 +310,22 @@ describe('App', () => {
     expect(ml.getAttribute('aria-checked')).toBe('true');
 
     await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(g);
+    expect(g.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('moves focus with the unit selection using ArrowDown and ArrowUp (A2-07)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    const g = screen.getByRole('radio', { name: 'g' });
+    const ml = screen.getByRole('radio', { name: 'ml' });
+    g.focus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(ml);
+    expect(ml.getAttribute('aria-checked')).toBe('true');
+
+    await user.keyboard('{ArrowUp}');
     expect(document.activeElement).toBe(g);
     expect(g.getAttribute('aria-checked')).toBe('true');
   });
@@ -273,6 +361,30 @@ describe('App', () => {
     expect(price('A').value).toBe('1,234.50');
     await user.tab();
     expect(price('A').value).toBe('1234.50');
+  });
+
+  it('sanitizes draft input, supports typed full-width commas, and keeps 12-digit grouped values (A2-02)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+
+    await user.type(price('A'), '1,000abc');
+    expect(price('A').value).toBe('1,000');
+    await user.tab();
+    expect(price('A').value).toBe('1000');
+
+    await user.clear(price('A'));
+    await user.type(price('A'), '１');
+    await user.type(price('A'), '，');
+    await user.type(price('A'), '０００');
+    expect(price('A').value).toBe('1,000');
+    await user.tab();
+    expect(price('A').value).toBe('1000');
+
+    await user.clear(price('A'));
+    fireEvent.change(price('A'), { target: { value: '100,000,000,000' } });
+    expect(price('A').value).toBe('100,000,000,000');
+    await user.tab();
+    expect(price('A').value).toBe('100000000000');
   });
 
   it('re-renders the toast text in the new language (N-002)', async () => {
@@ -342,6 +454,32 @@ describe('App', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add' }));
   });
 
+  it('does not steal focus to Add when an unfocused toast expires with focus on body (A2-04)', () => {
+    vi.useFakeTimers();
+    render(<App initial={defaultState()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete item A' }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    const add = screen.getByRole('button', { name: 'Add' });
+    for (let i = 0; i < 9; i++) fireEvent.click(add);
+    expect(screen.getByText('Maximum 10 items')).toBeTruthy();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.queryByText('Maximum 10 items')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('exposes the result table with a labelled caption reference and column scopes (N-007)', async () => {
     const user = userEvent.setup();
     render(<App initial={defaultState()} />);
@@ -349,8 +487,122 @@ describe('App', () => {
     await fill(user, 'B', '15', '20');
 
     expect(screen.getByRole('table', { name: 'Result' })).toBeTruthy();
+    const region = screen.getByRole('region', { name: 'Result' });
+    expect(region.tabIndex).toBe(0);
     const headers = screen.getAllByRole('columnheader');
     expect(headers).toHaveLength(5);
     for (const th of headers) expect(th.getAttribute('scope')).toBe('col');
+  });
+
+  it('traps Tab focus inside Menu even when focus starts outside the drawer and disables Undo behind modal (A2-05)', async () => {
+    const user = userEvent.setup();
+    render(<App initial={defaultState()} />);
+    await user.click(screen.getByRole('button', { name: 'Delete item A' }));
+    const undoBtn = screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement;
+    expect(undoBtn.disabled).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Menu' }));
+    const dialog = screen.getByRole('dialog');
+    const closeBtn = screen.getByRole('button', { name: 'Close' });
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"])'));
+    const lastBtn = focusable[focusable.length - 1];
+
+    expect(undoBtn.disabled).toBe(true);
+    expect(undoBtn.tabIndex).toBe(-1);
+    expect(undoBtn.closest('.toast')!.className).toContain('is-behind-modal');
+
+    closeBtn.blur();
+    expect(document.activeElement).toBe(document.body);
+    await user.tab();
+    expect(document.activeElement).toBe(closeBtn);
+
+    closeBtn.blur();
+    expect(document.activeElement).toBe(document.body);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(lastBtn);
+  });
+
+  it('reports checkFailed instead of latest when a service worker install becomes redundant (A2-08)', async () => {
+    const listeners = new Set<() => void>();
+    const worker = {
+      state: 'installing' as ServiceWorkerState,
+      addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn),
+    };
+    const reg = {
+      installing: null as unknown as ServiceWorker | null,
+      waiting: null as ServiceWorker | null,
+      update: vi.fn(async () => {
+        reg.installing = worker as unknown as ServiceWorker;
+        queueMicrotask(() => {
+          worker.state = 'redundant';
+          listeners.forEach((fn) => fn());
+        });
+      }),
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration: vi.fn(async () => reg) },
+    });
+
+    render(<App initial={defaultState()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Version/ }));
+    });
+    expect(screen.getByText('Could not check for updates. Check your connection.')).toBeTruthy();
+    expect(screen.queryByText('You are on the latest version')).toBeNull();
+  });
+
+  it('reports checkFailed instead of latest when a service worker install times out (A2-08)', async () => {
+    vi.useFakeTimers();
+    const worker = {
+      state: 'installing' as ServiceWorkerState,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const reg = {
+      installing: null as unknown as ServiceWorker | null,
+      waiting: null as ServiceWorker | null,
+      update: vi.fn(async () => {
+        reg.installing = worker as unknown as ServiceWorker;
+      }),
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration: vi.fn(async () => reg) },
+    });
+
+    render(<App initial={defaultState()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Version/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20000);
+    });
+    expect(screen.getByText('Could not check for updates. Check your connection.')).toBeTruthy();
+    expect(screen.queryByText('You are on the latest version')).toBeNull();
+  });
+
+  it('guards needRefresh against double-taps and reports checkFailed on rejection (A2-08)', async () => {
+    pwaMock.needRefresh = true;
+    let rejectUpdate!: (err: Error) => void;
+    pwaMock.updateServiceWorker.mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectUpdate = reject;
+        }),
+    );
+
+    render(<App initial={defaultState()} />);
+    const versionBtn = screen.getByRole('button', { name: /Update available/ });
+    fireEvent.click(versionBtn);
+    expect(versionBtn.getAttribute('aria-busy')).toBe('true');
+
+    fireEvent.click(versionBtn);
+    expect(pwaMock.updateServiceWorker).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectUpdate(new Error('network error'));
+    });
+    expect(screen.getByText('Could not check for updates. Check your connection.')).toBeTruthy();
+    expect(versionBtn.getAttribute('aria-busy')).toBe('false');
   });
 });

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import Menu from './Menu';
+import { Menu } from './Menu';
 import { strings, type Lang, type Strings } from './i18n';
 import {
-  MAX_INPUT_LENGTH,
   MAX_ITEMS,
   MIN_ITEMS,
   chooseDecimals,
@@ -11,6 +10,7 @@ import {
   formatUnitPrice,
   itemLabel,
   rankItems,
+  sanitizeDraft,
   sanitizeNumber,
   type RowData,
   type Unit,
@@ -80,18 +80,23 @@ const makeRow = (data?: Partial<RowData>): Row => ({
 });
 
 const isEmptyRow = (r: RowData) => r.price === '' && r.qty === '';
+const rowsEqual = (a: RowData[], b: RowData[]) =>
+  a.length === b.length && a.every((row, i) => row.price === b[i].price && row.qty === b[i].qty);
 
-function waitForInstalled(worker: ServiceWorker, timeoutMs = 20000): Promise<void> {
+function waitForInstalled(
+  worker: ServiceWorker,
+  timeoutMs = 20000,
+): Promise<ServiceWorkerState | 'timeout'> {
   return new Promise((resolve) => {
-    const done = () => {
+    const done = (result: ServiceWorkerState | 'timeout') => {
       worker.removeEventListener('statechange', onChange);
       window.clearTimeout(timer);
-      resolve();
+      resolve(result);
     };
     const onChange = () => {
-      if (worker.state !== 'installing') done();
+      if (worker.state !== 'installing') done(worker.state);
     };
-    const timer = window.setTimeout(done, timeoutMs);
+    const timer = window.setTimeout(() => done('timeout'), timeoutMs);
     worker.addEventListener('statechange', onChange);
     onChange();
   });
@@ -113,7 +118,7 @@ function CloseIcon() {
   );
 }
 
-export default function App({ initial }: { initial: PersistedState }) {
+export function App({ initial }: { initial: PersistedState }) {
   const [rows, setRows] = useState<Row[]>(() => initial.rows.map((r) => makeRow(r)));
   const [unit, setUnit] = useState<Unit>(initial.unit);
   const [lang, setLang] = useState<Lang>(initial.lang);
@@ -131,6 +136,9 @@ export default function App({ initial }: { initial: PersistedState }) {
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const toastRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef(rows);
+  const toastFocused = useRef(false);
+  const menuOpenRef = useRef(menuOpen);
   const toastSeq = useRef(0);
   const registration = useRef<ServiceWorkerRegistration | undefined>(undefined);
   const storageWarned = useRef(false);
@@ -154,16 +162,23 @@ export default function App({ initial }: { initial: PersistedState }) {
     }
   }, [rows, unit, lang, theme]);
 
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+
   // Synchronize state across multiple browser tabs (F-013)
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'value-compare:state:v1') {
+      if (e.key === 'value-compare:state:v1' || e.key === null) {
         const latest = loadState();
-        setRows(latest.rows.map((r) => makeRow(r)));
+        if (!rowsEqual(rowsRef.current, latest.rows)) {
+          setRows(latest.rows.map((r) => makeRow(r)));
+          setDraft({});
+          dismissUndo(); // Prevent stale Undo snapshot from overwriting remote row edits (A1-03)
+        }
         setUnit(latest.unit);
         setLang(latest.lang);
         setTheme(latest.theme);
-        setDraft({});
       }
     };
     window.addEventListener('storage', onStorage);
@@ -179,6 +194,7 @@ export default function App({ initial }: { initial: PersistedState }) {
   }, [theme]);
 
   useEffect(() => {
+    menuOpenRef.current = menuOpen;
     pageRef.current?.toggleAttribute('inert', menuOpen);
   }, [menuOpen]);
 
@@ -200,13 +216,15 @@ export default function App({ initial }: { initial: PersistedState }) {
   }, [toastSeqValue, toastDuration]);
 
   // Restore focus to the Add button when a toast (and its Undo action) disappears (N-003).
-  // Only act when focus was actually lost (body) or was inside the toast.
+  // Track toast focus explicitly because React runs effect cleanup after removing the button
+  // from the DOM, so document.activeElement === document.body cannot distinguish a focused
+  // expiring toast from an unrelated focus state (A2-04).
   useEffect(() => {
     if (toastSeqValue === undefined) return;
     return () => {
-      const active = document.activeElement;
-      if (!active || active === document.body || toastRef.current?.contains(active)) {
-        addBtnRef.current?.focus();
+      if (toastFocused.current || toastRef.current?.contains(document.activeElement)) {
+        toastFocused.current = false;
+        if (!menuOpenRef.current) addBtnRef.current?.focus();
       }
     };
   }, [toastSeqValue]);
@@ -226,8 +244,15 @@ export default function App({ initial }: { initial: PersistedState }) {
   const onVersionTap = async () => {
     if (checking) return;
     if (needRefresh) {
-      showToast({ kind: 'updating' }, INFO_MS);
-      await updateServiceWorker(true);
+      setChecking(true);
+      try {
+        showToast({ kind: 'updating' }, INFO_MS);
+        await updateServiceWorker(true);
+      } catch {
+        showToast({ kind: 'checkFailed' }, 4000);
+      } finally {
+        setChecking(false);
+      }
       return;
     }
     let reg = registration.current;
@@ -246,10 +271,13 @@ export default function App({ initial }: { initial: PersistedState }) {
     setChecking(true);
     try {
       await reg.update();
-      if (reg.installing) await waitForInstalled(reg.installing);
+      let installState: ServiceWorkerState | 'timeout' | undefined;
+      if (reg.installing) installState = await waitForInstalled(reg.installing);
       if (reg.waiting) {
         showToast({ kind: 'updating' }, INFO_MS);
         await updateServiceWorker(true);
+      } else if (installState === 'timeout' || installState === 'redundant') {
+        showToast({ kind: 'checkFailed' }, 4000);
       } else {
         showToast({ kind: 'latest' }, INFO_MS);
       }
@@ -293,11 +321,12 @@ export default function App({ initial }: { initial: PersistedState }) {
     const key = `${id}:${field}`;
     const value = sanitizeNumber(raw);
     setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
-    // Keep the raw text visible while it contains a separator (N-001); the committed value
-    // above is already sanitized, so ranking stays live.
+    // Keep the sanitized text visible while it contains a separator (N-001 / A2-02);
+    // the committed value above is already canonical, so ranking stays live.
+    const draftValue = sanitizeDraft(raw);
     setDraft((d) => {
       const next = { ...d };
-      if (raw.includes(',')) next[key] = raw.slice(0, MAX_INPUT_LENGTH + 2);
+      if (draftValue !== null) next[key] = draftValue;
       else delete next[key];
       return next;
     });
@@ -363,6 +392,7 @@ export default function App({ initial }: { initial: PersistedState }) {
   const undo = () => {
     const current = toast;
     if (!current?.undoRows) return;
+    toastFocused.current = false;
     setRows(current.undoRows);
     setDraft({});
     if (current.undoFocusId !== undefined) setFocusReq({ id: current.undoFocusId, field: 'price' });
@@ -428,7 +458,12 @@ export default function App({ initial }: { initial: PersistedState }) {
                   tabIndex={unit === u ? 0 : -1}
                   onClick={() => setUnit(u)}
                   onKeyDown={(e) => {
-                    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                    if (
+                      e.key === 'ArrowRight' ||
+                      e.key === 'ArrowDown' ||
+                      e.key === 'ArrowLeft' ||
+                      e.key === 'ArrowUp'
+                    ) {
                       e.preventDefault();
                       const next = unit === 'g' ? 'ml' : 'g';
                       unitRefs.current.get(next)?.focus();
@@ -518,7 +553,7 @@ export default function App({ initial }: { initial: PersistedState }) {
           {ranked.length >= 2 && (
             <fieldset className="result">
               <legend id="result-legend">{t.result}</legend>
-              <div className="table-wrap">
+              <div className="table-wrap" tabIndex={0} role="region" aria-labelledby="result-legend">
                 <table aria-labelledby="result-legend">
                   <thead>
                     <tr>
@@ -557,16 +592,24 @@ export default function App({ initial }: { initial: PersistedState }) {
       {/* Persistent live region container for screen reader announcements (F-006) */}
       <div
         ref={toastRef}
-        className={`toast${toast ? '' : ' is-hidden'}`}
+        className={`toast${toast ? '' : ' is-hidden'}${menuOpen && toast?.undoRows ? ' is-behind-modal' : ''}`}
         role="status"
         aria-live="polite"
         aria-atomic="true"
+        onFocus={() => {
+          toastFocused.current = true;
+        }}
+        onBlur={(e) => {
+          if (!toastRef.current?.contains(e.relatedTarget as Node | null)) {
+            toastFocused.current = false;
+          }
+        }}
       >
         {toast && (
           <>
             <span>{toastText(toast.msg, t)}</span>
             {toast.undoRows && (
-              <button type="button" onClick={undo}>
+              <button type="button" onClick={undo} disabled={menuOpen} tabIndex={menuOpen ? -1 : undefined}>
                 {t.undo}
               </button>
             )}

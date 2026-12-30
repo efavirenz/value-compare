@@ -45,7 +45,7 @@ function ThemeButton({
   );
 }
 
-export default function Menu({ t, lang, theme, onLang, onTheme, onClose }: MenuProps) {
+export function Menu({ t, lang, theme, onLang, onTheme, onClose }: MenuProps) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const themeRefs = useRef<Map<ThemeId, HTMLButtonElement>>(new Map());
@@ -74,6 +74,11 @@ export default function Menu({ t, lang, theme, onLang, onTheme, onClose }: MenuP
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
 
+        if (!drawerRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault();
           last.focus();

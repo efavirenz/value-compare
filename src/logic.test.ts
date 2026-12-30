@@ -3,9 +3,11 @@ import {
   chooseDecimals,
   formatPercent,
   formatUnitPrice,
+  nearlyEqual,
   normalizeNumberText,
   parsePositive,
   rankItems,
+  sanitizeDraft,
   sanitizeNumber,
 } from './logic';
 
@@ -47,6 +49,27 @@ describe('sanitizeNumber', () => {
     expect(sanitizeNumber('1,50')).toBe('1.50');
     expect(sanitizeNumber('1,')).toBe('1.');
     expect(sanitizeNumber('1,00,000')).toBe('100000');
+  });
+
+  it('strips trailing units/text before grouping and treats leading-zero commas as decimals (A2-01)', () => {
+    expect(sanitizeNumber('1,000 g')).toBe('1000');
+    expect(sanitizeNumber('1,000ml')).toBe('1000');
+    expect(sanitizeNumber('1,000 บาท')).toBe('1000');
+    expect(sanitizeNumber('1,000a')).toBe('1000');
+    expect(sanitizeNumber('0,500')).toBe('0.500');
+    expect(sanitizeNumber('0,125')).toBe('0.125');
+    expect(sanitizeNumber(',500')).toBe('.500');
+    expect(sanitizeNumber('00,500')).toBe('00.500');
+  });
+});
+
+describe('sanitizeDraft', () => {
+  it('strips non-numeric chars, normalizes full-width commas, and preserves up to 12 value chars (A2-02)', () => {
+    expect(sanitizeDraft('1,000abc')).toBe('1,000');
+    expect(sanitizeDraft('１，０００')).toBe('1,000');
+    expect(sanitizeDraft('100,000,000,000')).toBe('100,000,000,000');
+    expect(sanitizeDraft('123.45')).toBeNull();
+    expect(sanitizeDraft('123456789012,5')).toBeNull();
   });
 });
 
@@ -150,6 +173,26 @@ describe('formatting', () => {
     const values = [1e-12, 2e-12];
     const d = chooseDecimals(values);
     expect(formatUnitPrice(values[0], d)).not.toBe(formatUnitPrice(values[1], d));
+    expect(formatUnitPrice(values[0], d)).not.toContain('e');
+    expect(formatUnitPrice(values[1], d)).not.toContain('e');
+  });
+
+  it('formats distinct sub-1e-12 unit prices in compact scientific notation without colliding (A1-01)', () => {
+    const ranked = rankItems([
+      { price: '0.0000000001', qty: '100000000000' },
+      { price: '0.0000000001', qty: '200000000000' },
+    ]);
+    expect(ranked.map((r) => r.rank)).toEqual([1, 2]);
+    const d = chooseDecimals(ranked.map((r) => r.unitPrice));
+    const texts = ranked.map((r) => formatUnitPrice(r.unitPrice, d));
+    expect(texts[0]).not.toBe(texts[1]);
+    expect(texts[0]).toBe('5.00e-22');
+    expect(texts[1]).toBe('1.00e-21');
+
+    const close = [1e-20, 1.0001e-20];
+    const closeD = chooseDecimals(close);
+    const closeTexts = close.map((v) => formatUnitPrice(v, closeD));
+    expect(closeTexts[0]).not.toBe(closeTexts[1]);
   });
 
   it('formats percentages', () => {
@@ -163,5 +206,28 @@ describe('formatting', () => {
 
   it('avoids scientific notation for extreme numbers', () => {
     expect(formatUnitPrice(1e22, 2)).not.toContain('e');
+  });
+
+  it('ignores overflowing unit prices and guards nearlyEqual/formatPercent against non-finite values (A1-06)', () => {
+    const huge = '1' + '0'.repeat(308);
+    const tiny1 = '0.' + '0'.repeat(307) + '1';
+    const tiny2 = '0.' + '0'.repeat(307) + '2';
+    expect(
+      rankItems([
+        { price: huge, qty: tiny1 },
+        { price: huge, qty: tiny2 },
+      ]),
+    ).toEqual([]);
+    expect(nearlyEqual(Infinity, Infinity)).toBe(false);
+    expect(formatPercent(Number.NaN)).toBe('0%');
+  });
+
+  it('keeps minimumFractionDigits for >= 1e21 and guards significantDecimals against non-positive inputs (A2-13)', () => {
+    const formatted = formatUnitPrice(1e21, 2);
+    expect(formatted).not.toContain('e');
+    expect(formatted).toMatch(/\.00$/);
+    expect(chooseDecimals([0])).toBe(2);
+    expect(chooseDecimals([-5])).toBe(2);
+    expect(chooseDecimals([Number.NaN])).toBe(2);
   });
 });

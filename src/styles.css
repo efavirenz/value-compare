@@ -227,6 +227,16 @@ button {
   box-shadow: 0 0 0 1px var(--best);
 }
 
+.field:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.row.is-best .field:focus {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--text);
+}
+
 /* ---- unit toggle -------------------------------------------------------------------------- */
 .seg {
   display: grid;
@@ -239,6 +249,7 @@ button {
 }
 
 .seg button {
+  min-width: 44px;
   min-height: 44px;
   border: 0;
   border-radius: 999px;
@@ -286,9 +297,13 @@ button {
   }
 }
 
-.pill:disabled {
-  opacity: 0.35;
+.pill:disabled,
+.pill[aria-disabled='true'] {
+  opacity: 0.45;
   box-shadow: none;
+}
+
+.pill:disabled {
   cursor: not-allowed;
 }
 
@@ -308,6 +323,7 @@ button {
 
 .table-wrap {
   overflow-x: auto;
+  border-radius: 10px;
 }
 
 table {
@@ -377,6 +393,11 @@ tr.best td {
 
 .toast.is-hidden {
   opacity: 0;
+  pointer-events: none;
+}
+
+.toast.is-behind-modal {
+  z-index: 15;
   pointer-events: none;
 }
 
@@ -484,6 +505,23 @@ tr.best td {
 .swatch i {
   flex: 1;
   border-radius: 4px;
+}
+
+@media (max-width: 359px) {
+  .page {
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+  }
+
+  .cols {
+    grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1fr) 2.75rem;
+    column-gap: 6px;
+  }
+
+  .label {
+    width: 2rem;
+    height: 2rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
